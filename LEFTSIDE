@@ -1,0 +1,293 @@
+#include "main.h"
+#include "lemlib/api.hpp" // IWYU pragma: keep
+// controller
+pros::Controller controller(pros::E_CONTROLLER_MASTER);
+
+// motor groups             
+pros::MotorGroup leftMotors({-10, 9}, pros::MotorGearset::blue);// 9- bottom, 10- top
+pros::MotorGroup rightMotors({1, -2}, pros::MotorGearset::blue);// 2- bottom, 1- top
+pros::MotorGroup Claw({15}, pros::MotorGearset::green);//
+
+pros::Motor leftlift(-11, pros::MotorGearset::green); 
+pros::Motor rightlift(20, pros::MotorGearset::green); 
+
+// Inertial Sensor on port 14
+pros::Imu imu(14);
+
+// Rotation Sensor, port 18
+pros::Rotation rotationsensor(18);
+// vertical tracking wheel. 2" diameter, 0" offset,
+lemlib::TrackingWheel vertical(&rotationsensor, lemlib::Omniwheel::NEW_2, 0);
+
+// drivetrain settings
+lemlib::Drivetrain drivetrain(&leftMotors, // left motor group
+                              &rightMotors, // right motor group
+                              10, // 10 inch track width(distance between drivetrain sides)
+                              lemlib::Omniwheel::NEW_275, // using new 2.75" omnis
+                              600, // drivetrain rpm is 600
+                              2 // horizontal drift is 2. 
+);
+lemlib::ControllerSettings lateral_controller(5.65, // proportional gain (kP)
+                                              0, // integral gain (kI)
+                                              22, // derivative gain (kD)
+                                              0, // anti windup
+                                              1, // small error range, in inches
+                                              100, // small error range timeout, in milliseconds
+                                              3, // large error range, in inches
+                                              500, // large error range timeout, in milliseconds
+                                              0 // maximum acceleration (slew)
+);
+// angular PID controller
+lemlib::ControllerSettings angular_controller(3.9, // proportional gain (kP)
+                                              0, // integral gain (kI)
+                                              39, // derivative gain (kD)
+                                              3, // anti windup
+                                              1, // small error range, in degrees
+                                              100, // small error range timeout, in milliseconds
+                                              3, // large error range, in degrees
+                                              500, // large error range timeout, in milliseconds
+                                              0 // maximum acceleration (slew)
+);
+// sensors for odometry
+lemlib::OdomSensors sensors(&vertical, // vertical tracking wheel 1
+                            nullptr, // vertical tracking wheel 2, nullptr as we don't have a second one
+                            nullptr, // horizontal tracking wheel 1, nullptr as we don't have one
+                            nullptr, // horizontal tracking wheel 2, nullptr as we don't have one
+                            &imu // inertial sensor
+);
+
+// input curve for throttle input during driver control
+lemlib::ExpoDriveCurve throttleCurve(3, // joystick deadband
+                                     10, // minimum output where drivetrain will move
+                                     1.019 // exponential curve gain
+);
+
+// input curve for steer input during driver control
+lemlib::ExpoDriveCurve steerCurve(3, // joystick deadband
+                                  10, // minimum output where drivetrain will move
+                                  1.019 // exponential curve gain
+);
+
+// create the chassis
+lemlib::Chassis chassis(drivetrain, // drivetrain settings
+                        lateral_controller, // lateral PID settings
+                        angular_controller, // angular PID settings
+                        sensors // odometry sensors
+);
+// Record/Replay globals
+std::vector<lemlib::Pose> recordedPoses;
+bool recording = false;
+
+
+//initialization code
+void initialize() {
+    pros::screen::set_pen(pros::Color::white);
+    pros::screen::set_eraser(pros::Color::black);
+    pros::screen::erase();
+    pros::screen::print(pros::E_TEXT_MEDIUM, 1, "Calibrating IMU...");
+    chassis.calibrate(); // calibrate sensors
+    leftlift.set_brake_mode(pros::E_MOTOR_BRAKE_HOLD);
+    rightlift.set_brake_mode(pros::E_MOTOR_BRAKE_HOLD);
+    leftMotors.set_brake_mode(pros::E_MOTOR_BRAKE_BRAKE);
+    rightMotors.set_brake_mode(pros::E_MOTOR_BRAKE_BRAKE);
+    while (imu.is_calibrating()) {
+        pros::delay(1000);
+    }
+
+
+    // Prints x, y, theta values on brain
+  pros::Task screenTask([&]() {
+    while (true) {
+        // print robot location to the brain screen
+        pros::screen::print(pros::E_TEXT_MEDIUM, 1, "X: %.1f", chassis.getPose().x);
+        pros::screen::print(pros::E_TEXT_MEDIUM, 2, "Y: %.1f", chassis.getPose().y);
+        pros::screen::print(pros::E_TEXT_MEDIUM, 3, "Theta: %.1f", chassis.getPose().theta);
+        pros::screen::print(pros::E_TEXT_MEDIUM, 4, "Poses: %lu",
+                            static_cast<unsigned long>(recordedPoses.size()));
+        // log position telemetry
+        lemlib::telemetrySink()->info("Chassis pose: {}", chassis.getPose());
+        pros::delay(50);
+
+    }
+});
+ pros::Task recordTask([]() {
+    while (true) {
+        if (recording) {
+            recordedPoses.push_back(chassis.getPose());
+        }
+        pros::delay(50);
+    }
+});
+}
+
+//Runs while the robot is disabled(not needed) 
+void disabled() {}
+
+
+//runs after initialize if the robot is connected to field control
+void competition_initialize() {}
+ 
+// get a path used for pure pursuit
+ASSET(example_txt); 
+
+// Runs during auto
+void autonomous() {
+    
+
+    chassis.setPose(0, 0, 0);
+    Claw.move(-30);
+    chassis.moveToPose(24.5, 9, 65, 1800, {.minSpeed = 70});
+    leftlift.move(-30);
+    rightlift.move(-30);
+    pros::delay(1200);
+    leftlift.move(35);
+    rightlift.move(40);
+    pros::delay(850);
+    Claw.move(80);
+    leftlift.move(0);
+    rightlift.move(0);
+    chassis.moveToPoint(-0.6, 15, 1600, {.forwards = false, .minSpeed = 70});
+    chassis.turnToHeading(180, 750);
+    Claw.move(-70);
+    chassis.moveToPose(-5.5, -0.6, 180, 1600, {.forwards = true});
+    pros::delay(800);
+    chassis.moveToPoint(0, 6.36, 1400, {.forwards = false, .minSpeed = 70});
+    chassis.turnToHeading(90, 750);
+    leftlift.move(-45);
+    rightlift.move(-45);
+    chassis.moveToPoint(24.1, 13, 2000);
+    pros::delay(750);
+    leftlift.move(30);
+    rightlift.move(30);
+    pros::delay(750);
+    Claw.move(30);
+    pros::delay(500);
+    chassis.moveToPoint(-0.6, 15, 1400, {.forwards = false, .minSpeed = 70});
+    chassis.turnToHeading(180, 750);
+    Claw.move(-70);
+    chassis.moveToPose(-5.5, -0.6, 180, 1700, {.forwards = true});
+    pros::delay(1000);
+    chassis.moveToPoint(0, 6.36, 1500, {.forwards = false, .minSpeed = 70});
+    chassis.turnToHeading(90, 750);
+    leftlift.move(-45);
+    rightlift.move(-45);
+    chassis.moveToPoint(25, 12.5, 2000);
+    pros::delay(750);
+    leftlift.move(30);
+    rightlift.move(30);
+    pros::delay(750);
+    Claw.move(30);
+    pros::delay(1000);
+
+  
+   
+  
+}
+
+
+
+  //Runs in driver control
+void opcontrol() {
+    //all variables
+    int IntakeSpeed = 0;
+    int ClawSpeed = 0;
+    int LeftLiftSpeed = 0;
+    int RightLiftSpeed = 0;
+    bool up_last = false;
+    bool down_last = false; 
+    bool left_last = false;
+    bool right_last = false;
+    bool r1_last = false;
+    bool l1_last = false;
+    bool l2_last = false;
+    bool a_last = false;
+    bool b_last = false;
+    bool r2_last = false;
+    bool y_last = false;
+    bool x_last = false;
+    bool Claw_state=false;
+
+
+    while (true) {
+        // Drivetrain controls(arcade)
+        int turn = controller.get_analog(pros::E_CONTROLLER_ANALOG_LEFT_Y);
+        int throttle = controller.get_analog(pros::E_CONTROLLER_ANALOG_RIGHT_X);
+        chassis.arcade(turn, throttle);
+
+        // Get current button states
+        bool r1_now = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1);
+        bool l1_now = controller.get_digital(pros::E_CONTROLLER_DIGITAL_L1);
+        bool r2_now = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R2);
+        bool l2_now = controller.get_digital(pros::E_CONTROLLER_DIGITAL_L2);
+        bool a_now = controller.get_digital(pros::E_CONTROLLER_DIGITAL_A);
+        bool b_now = controller.get_digital(pros::E_CONTROLLER_DIGITAL_B);
+        bool x_now = controller.get_digital(pros::E_CONTROLLER_DIGITAL_X);
+        bool y_now = controller.get_digital(pros::E_CONTROLLER_DIGITAL_Y);
+
+    // R1 =  intake forward
+      if (r1_now && !r1_last) {
+    if (ClawSpeed == 0 || ClawSpeed == -90) {
+        ClawSpeed = 50;
+    } else {
+        ClawSpeed = -90;
+    }
+    
+}
+      if (r2_now && !r2_last) {
+        ClawSpeed = 0;
+    
+}
+
+
+
+//  lift up
+if (l2_now) {
+    LeftLiftSpeed = 127;
+    RightLiftSpeed = 127;
+} else if (l1_now) {
+    LeftLiftSpeed = -70;
+    RightLiftSpeed = -70;
+} else {
+    LeftLiftSpeed = 0;
+    RightLiftSpeed = 0;
+}
+
+if (a_now && !a_last) {
+    leftlift.set_brake_mode(pros::E_MOTOR_BRAKE_COAST);
+    rightlift.set_brake_mode(pros::E_MOTOR_BRAKE_COAST);
+}
+else{
+    
+    leftlift.set_brake_mode(pros::E_MOTOR_BRAKE_HOLD);
+    rightlift.set_brake_mode(pros::E_MOTOR_BRAKE_HOLD);
+
+}
+
+        // Apply the speeds to motors
+	Claw.move(ClawSpeed);
+    leftlift.move(LeftLiftSpeed);
+    rightlift.move(RightLiftSpeed);
+
+ 
+     // Update previous button states
+        r2_last = r2_now;
+        r1_last = r1_now;
+        l1_last = l1_now;
+        l2_last = l2_now;
+        a_last = a_now;
+        b_last = b_now;
+        x_last = x_now;
+        y_last = y_now;
+        pros::delay(20);
+
+}
+
+}
+
+
+    
+
+
+
+
+
